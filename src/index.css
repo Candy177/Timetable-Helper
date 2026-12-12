@@ -1,0 +1,54 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-surface: #f8f9ff;
+  --color-card: #ffffff;
+  --color-low: #eff4ff;
+  --color-mid: #e5eeff;
+  --color-high: #dce9ff;
+  --color-highest: #d3e4fe;
+  --color-ink: #0b1c30;
+  --color-muted: #45464f;
+  --color-outline: #767680;
+  --color-line: #e2e8f0;
+  --color-primary: #000f3f;
+  --color-navy: #172554;
+  --color-secondary: #4b41e1;
+  --color-secondary-light: #645efb;
+  --color-secondary-soft: #e2dfff;
+  --color-ai: #8b5cf6;
+  --color-ai-soft: #ede9fe;
+  --color-danger: #ba1a1a;
+  --color-danger-soft: #ffdad6;
+  --color-success: #15803d;
+  --color-success-soft: #dcfce7;
+  --color-warning: #b45309;
+  --color-warning-soft: #fef3c7;
+
+  --font-sans: 'Inter', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  overflow-x: hidden;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+button {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.material-symbols-outlined {
+  line-height: 1;
+  user-select: none;
+}
