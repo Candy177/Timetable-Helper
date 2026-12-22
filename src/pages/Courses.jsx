@@ -131,7 +131,14 @@ export default function Courses() {
   const [level, setLevel] = useState('')
   const [section, setSection] = useState('')
   // form: null (closed) | 'new' | a course being edited
-  const [form, setForm] = useState(null)
+  const [form, setForm] = useState(() => {
+    const code = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('edit')
+    return courses.find((course) => course.code === code) ?? null
+  })
+  const closeForm = () => {
+    setForm(null)
+    if (window.location.hash.includes('?')) window.history.replaceState(null, '', '#/courses')
+  }
   const [deleting, setDeleting] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -209,7 +216,7 @@ export default function Courses() {
         setCourses([...courses, saved])
         toast(t('Course added', 'تمت إضافة المقرر'), saved.code)
       }
-      setForm(null)
+      closeForm()
     } catch (err) {
       toast(t('Could not save', 'تعذر الحفظ'), err.message)
     } finally {
@@ -318,8 +325,8 @@ export default function Courses() {
       {courses.length === 0 && <p className="text-xs text-muted">{t('No courses in the database yet.', 'لا توجد مقررات في قاعدة البيانات بعد.')}</p>}
 
       {form && (
-        <Modal title={editing ? t('Edit Course', 'تعديل المقرر') : t('Create Course', 'إضافة مقرر')} onClose={() => setForm(null)}>
-          <CourseForm editing={editing} cohorts={cohorts} doctors={doctors} rooms={rooms} academicTitles={academicTitles} busy={busy} onSubmit={saveCourse} onCancel={() => setForm(null)} t={t} />
+        <Modal title={editing ? t('Edit Course', 'تعديل المقرر') : t('Create Course', 'إضافة مقرر')} onClose={closeForm}>
+          <CourseForm editing={editing} cohorts={cohorts} doctors={doctors} rooms={rooms} academicTitles={academicTitles} busy={busy} onSubmit={saveCourse} onCancel={closeForm} t={t} />
         </Modal>
       )}
 

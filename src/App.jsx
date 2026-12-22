@@ -42,7 +42,7 @@ const PAGES = {
   settings: ScheduleSettings,
 }
 const DOCTOR_ROUTES = new Set(['dashboard', 'timetable', 'availability', 'requests', 'profile'])
-const getRoute = () => window.location.hash.replace('#/', '') || 'dashboard'
+const getRoute = () => window.location.hash.replace('#/', '').split('?')[0] || 'dashboard'
 
 export default function App() {
   const [route, setRoute] = useState(getRoute)

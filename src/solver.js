@@ -144,8 +144,11 @@ export function solve({ sessions, placements = {}, rooms, doctors = [], availabi
     const key = s.staff === '—' ? '' : normName(s.staff)
     return key ? staffIndex.get(key) : undefined
   }
+  const isUnavailable = (doc, day, slot) =>
+    !doc || doc.off === DAYS[day] || availability[doc.id]?.[day]?.[slot] === 'U'
 
   const bySlot = new Map() // 'day-slot' -> sessions
+  const byCourse = new Map()
   const byCohortDay = new Map() // 'cohort-day' -> sessions
   const byStaffDay = new Map() // 'staff-day' -> sessions
   const staffTotal = new Map() // staff -> sessions per week
@@ -155,6 +158,7 @@ export function solve({ sessions, placements = {}, rooms, doctors = [], availabi
 
   const add = (s) => {
     push(bySlot, `${s.day}-${s.slot}`, s)
+    push(byCourse, s.code, s)
     push(byCohortDay, `${s.cohortId}-${s.day}`, s)
     cohortDays.add(`${s.cohortId}:${s.day}`)
     for (const group of groupsOf(s)) groupDays.add(`${group}:${s.day}`)
@@ -170,6 +174,8 @@ export function solve({ sessions, placements = {}, rooms, doctors = [], availabi
     for (const s of sessions) {
       const p = placements[s.id]
       if (!p) continue
+      // A saved placement may predate a change to the instructor's availability.
+      if (isUnavailable(doctorOf(s), p.day, p.slot)) continue
       add({ ...s, ...p })
       next[s.id] = p
       kept++
@@ -179,6 +185,23 @@ export function solve({ sessions, placements = {}, rooms, doctors = [], availabi
   // Lower is better. Every term is 0 or more, so the total can be shown as a "penalty".
   const costOf = (s, day, slot, room, letter) => {
     let c = day * 0.01 + slot * 0.001 // only to break ties, earliest first
+    // Prefer sections after the course lectures within the teaching week.
+    // This is a soft penalty so otherwise feasible placements remain possible.
+    if (s.kind === 'section') {
+      const lectures = (byCourse.get(s.code) ?? []).filter((b) => b.kind === 'lecture')
+      const position = day * schedule.periods.length + slot
+      for (const lecture of lectures) {
+        const lecturePosition = lecture.day * schedule.periods.length + lecture.slot
+        if (position <= lecturePosition) c += 25
+      }
+    }
+    if (s.kind === 'lecture') {
+      const sections = (byCourse.get(s.code) ?? []).filter((b) => b.kind === 'section')
+      const position = day * schedule.periods.length + slot
+      for (const section of sections) {
+        if (position >= section.day * schedule.periods.length + section.slot) c += 25
+      }
+    }
     c += (w.w_prof_pref / 100) * (letter === 'P' ? 0 : letter === 'V' ? 4 : 1.5)
     c += (w.w_morning_pack / 100) * slot * 0.6
     const newGroupDays = groupsOf(s).filter((group) => !groupDays.has(`${group}:${day}`)).length
@@ -217,6 +240,10 @@ export function solve({ sessions, placements = {}, rooms, doctors = [], availabi
   for (const s of pending) {
     const doc = doctorOf(s)
     if (!doc && s.staff !== '—') unmatched.add(s.staff)
+    if (!doc) {
+      unplaced.push({ session: s, reason: 'availability' })
+      continue
+    }
 
     const fitting = rooms.filter((r) => fits(r, s)).sort((a, b) => a.capacity - b.capacity)
     if (!fitting.length) {
@@ -236,7 +263,7 @@ export function solve({ sessions, placements = {}, rooms, doctors = [], availabi
           continue
         }
         const letter = doc ? (availability[doc.id]?.[day]?.[slot] ?? 'A') : 'A'
-        if ((doc && doc.off === DAYS[day]) || letter === 'U' || (strict && letter === 'V')) {
+        if (isUnavailable(doc, day, slot) || (strict && letter === 'V')) {
           fail.availability++
           continue
         }
