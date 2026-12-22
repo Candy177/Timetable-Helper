@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { api } from '../api'
+import { DEFAULT_WEIGHTS, SOFT_RULES } from '../data'
 import { Badge, Button, Card, Icon, PageHeader } from '../components/ui'
 import { useApp } from '../context'
 
@@ -9,26 +11,43 @@ const HARD = [
   ['H-04', 'Room capacity & type', 'مطابقة سعة ونوع القاعة'],
   ['H-05', 'Holidays & blackout dates', 'حظر الجدولة في العطلات'],
 ]
-const SOFT = [
-  ['w_prof_pref', 'Faculty preferred time slots', 'تفضيلات أوقات الدكاترة', 85],
-  ['w_gap_penalty', 'Minimize student gaps', 'تقليل فراغات الطلاب', 95],
-  ['w_dist_penalty', 'Campus proximity & transit', 'تقليل التنقل بين المباني', 70],
-  ['w_load_spread', 'Balanced daily faculty load', 'توازن العبء اليومي', 80],
-  ['w_morning_pack', 'Early schedule packing', 'تركيز المحاضرات صباحاً', 60],
-]
-const DEFAULTS = SOFT.map((s) => s[3])
 
 export default function Constraints() {
-  const { t, toast } = useApp()
-  const [weights, setWeights] = useState(DEFAULTS)
+  const { t, toast, semester } = useApp()
+  const [weights, setWeights] = useState(DEFAULT_WEIGHTS)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    api.get(`/constraints${semester ? `?semesterId=${semester.id}` : ''}`)
+      .then((saved) => { if (!cancelled) setWeights({ ...DEFAULT_WEIGHTS, ...saved }) })
+      .catch((err) => { if (!cancelled) toast(t('Could not load constraints', 'تعذر تحميل القيود'), err.message) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [semester?.id, toast])
+
+  const save = async () => {
+    setBusy(true)
+    try {
+      const saved = await api.put('/constraints', { semesterId: semester?.id, weights })
+      setWeights(saved)
+      toast(t('Constraints saved', 'تم حفظ القيود'), semester?.name ?? '')
+    } catch (err) {
+      toast(t('Could not save constraints', 'تعذر حفظ القيود'), err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <>
-      <PageHeader title={t('Scheduling Constraints & Weights', 'قيود الجدولة وأوزان التحسين')} subtitle="CP-SAT Solver v9.8.3">
-        <Button variant="soft" icon="restart_alt" onClick={() => setWeights(DEFAULTS)}>{t('Restore defaults', 'استعادة الافتراضي')}</Button>
-        <Button icon="save" onClick={() => toast(t('Constraints saved', 'تم حفظ القيود'), t('Demo only: kept until you leave the page.', 'تجريبي: محفوظة حتى مغادرة الصفحة.'))}>{t('Save', 'حفظ')}</Button>
+      <PageHeader title={t('Scheduling Constraints & Weights', 'قيود الجدولة وأوزان التحسين')} subtitle={semester?.name ?? t('No semester selected', 'لم يتم اختيار فصل')}>
+        <Button variant="soft" icon="restart_alt" disabled={loading || busy} onClick={() => setWeights(DEFAULT_WEIGHTS)}>{t('Restore defaults', 'استعادة الافتراضي')}</Button>
+        <Button icon="save" disabled={loading || busy} onClick={save}>{busy ? t('Saving...', 'جاري الحفظ...') : t('Save', 'حفظ')}</Button>
       </PageHeader>
 
+      {loading && <Card className="py-5! text-center text-muted">{t('Loading saved constraints...', 'جاري تحميل القيود المحفوظة...')}</Card>}
       <div className="grid gap-5 xl:grid-cols-2">
         <Card className="space-y-3">
           <h2 className="m-0 text-lg font-bold text-primary">{t('Hard Constraints', 'القيود الصارمة')}</h2>
@@ -43,11 +62,11 @@ export default function Constraints() {
 
         <Card className="space-y-4">
           <h2 className="m-0 text-lg font-bold text-primary">{t('Soft Constraints', 'القيود المرنة')}</h2>
-          {SOFT.map(([id, en, ar], i) => (
-            <label key={id} className="block">
-              <div className="flex justify-between gap-2 font-semibold"><span>{t(en, ar)}</span><span className="text-secondary">{weights[i]}%</span></div>
-              <input type="range" min="0" max="100" value={weights[i]} className="w-full accent-secondary" onChange={(e) => setWeights(weights.map((w, j) => (j === i ? Number(e.target.value) : w)))} />
-              <div className="font-mono text-[11px] text-muted">{id}</div>
+          {SOFT_RULES.map(([key, en, ar]) => (
+            <label key={key} className="block">
+              <div className="flex justify-between gap-2 font-semibold"><span>{t(en, ar)}</span><span className="text-secondary">{weights[key] ?? 0}%</span></div>
+              <input type="range" min="0" max="100" value={weights[key] ?? 0} className="w-full accent-secondary" disabled={loading || busy} onChange={(e) => setWeights((old) => ({ ...old, [key]: Number(e.target.value) }))} />
+              <div className="font-mono text-[11px] text-muted">{key}</div>
             </label>
           ))}
         </Card>

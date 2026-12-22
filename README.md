@@ -1,16 +1,39 @@
-# React + Vite
+# UniSchedule
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+## تشغيل المشروع في VS Code
 
-Currently, two official plugins are available:
+1. افتح مجلد `timetable-helper` في VS Code.
+2. تأكد من إعداد `.env` لاستخدام SQL Server وWindows Authentication. القيم المطلوبة موجودة في `.env.example`، وملف `.env` المحلي لا يُرفع إلى Git.
+3. شغّل ملفات قاعدة البيانات بالترتيب `database/001` حتى `database/008` على قاعدة `TimetableHelper`.
+4. افتح طرفيتين من **Terminal → New Terminal**:
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+   ```powershell
+   npm run dev:server
+   ```
 
-## React Compiler
+   ```powershell
+   npm run dev
+   ```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+5. افتح رابط Vite الذي يظهر في الطرفية، عادة `http://localhost:5173`.
 
-## Expanding the ESLint configuration
+يتطلب الدخول Windows Authentication الحزمة `msnodesqlv8`، وهي ضمن اعتماديات المشروع. بعد تنفيذ الترحيل 006، أنشئ أول حساب أدمن من طرفية VS Code:
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+```powershell
+npm run create:admin
+```
+
+تُدخل كلمة المرور في الطرفية دون أن تظهر على الشاشة، ويُحفظ hash فقط في SQL Server. استخدم الأمر نفسه لاحقاً لتغيير كلمة مرور الأدمن. ملف `.env` يحتوي `AUTH_SECRET` لتوقيع الجلسات، ولا يحتوي بيانات دخول الأدمن.
+
+## حسابات وصلاحيات المستخدمين
+
+- يسجّل الأدمن الدخول بحسابه، ويملك صفحات الإدارة كاملة.
+- تُحفظ حسابات الأدمن والدكاترة في قاعدة البيانات، وتُخزن كلمات المرور كـ hashes.
+- من **Login accounts** ينشئ الأدمن حساباً لكل دكتور أو أدمن، ويحدد اسم المستخدم وكلمة المرور الأولية. الحد الأدنى لكلمات المرور 6 أحرف، ويمكنه تعطيل الحساب أو إعادة تعيين كلمة مروره.
+- يرى الدكتور جدوله وإتاحته وطلباته فقط. يستطيع تسجيل أولوياته وإرسال طلب تغيير موعد.
+- يراجع الأدمن طلب التغيير. عند قبوله، يغيّر الخادم الجدول فقط إذا وجد قاعة مناسبة ولم ينتج تعارض.
+- صلاحيات API تُفرض في الخادم. صفحات الإدارة ومساراتها تتطلب دور الأدمن، ومسارات الدكتور تستخرج هوية الدكتور من جلسة الدخول.
+
+## قاعدة البيانات
+
+نفّذ ملفات `database/001_availability_mssql.sql` إلى `database/008_course_session_rooms_mssql.sql` بالترتيب على قاعدة `TimetableHelper`. الملف 006 يضيف جداول الحسابات وطلبات التغيير، والملف 007 يحفظ إسناد الجلسات للكادر، والملف 008 يحفظ القاعات المخصصة لكل جلسة.

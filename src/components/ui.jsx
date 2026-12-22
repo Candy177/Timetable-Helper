@@ -1,3 +1,5 @@
+import { Children, cloneElement, isValidElement, useEffect } from 'react'
+
 export function Icon({ name, className = '' }) {
   return (
     <span className={`material-symbols-outlined ${className}`} aria-hidden="true">
@@ -85,9 +87,14 @@ export function Stat({ label, value, note, danger }) {
 
 // Scrollable table: head = array of strings, children = <tr> rows
 export function Table({ head, children }) {
+  const mobileRows = Children.map(children, (row) => {
+    if (!isValidElement(row)) return row
+    return cloneElement(row, {}, Children.map(row.props.children, (cell, index) =>
+      isValidElement(cell) ? cloneElement(cell, { 'data-label': head[index] || '' }) : cell))
+  })
   return (
-    <div className="overflow-x-auto rounded-xl border border-line bg-card">
-      <table className="w-full min-w-[720px] text-start text-[13px] [&_td]:border-t [&_td]:border-line [&_td]:p-3 [&_th]:bg-low [&_th]:p-3 [&_th]:text-start [&_th]:text-[11px] [&_th]:text-muted">
+    <div className="responsive-table min-w-0 rounded-xl border border-line bg-card md:overflow-x-auto">
+      <table className="w-full text-start text-[13px] md:min-w-[720px] [&_td]:border-line [&_td]:p-3 md:[&_td]:border-t [&_th]:bg-low [&_th]:p-3 [&_th]:text-start [&_th]:text-[11px] [&_th]:text-muted">
         <thead>
           <tr>
             {head.map((h) => (
@@ -95,7 +102,7 @@ export function Table({ head, children }) {
             ))}
           </tr>
         </thead>
-        <tbody>{children}</tbody>
+        <tbody>{mobileRows}</tbody>
       </table>
     </div>
   )
@@ -127,9 +134,16 @@ export function IconButton({ icon, label, tone = 'text-secondary', ...props }) {
 export const inputClass = 'h-11 max-w-full rounded-xl border border-line bg-card px-3 text-base outline-none focus:border-secondary md:h-10 md:text-[13px]'
 
 export function Modal({ title, onClose, children }) {
+  useEffect(() => {
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const escape = (event) => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', escape)
+    return () => { document.body.style.overflow = previous; window.removeEventListener('keydown', escape) }
+  }, [onClose])
   return (
-    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-primary/45 backdrop-blur-xs sm:items-center sm:p-4" onClick={onClose}>
-      <div role="dialog" aria-label={title} className="max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl bg-card p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-xl sm:max-w-lg sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[60] flex items-end justify-center overflow-hidden bg-primary/45 backdrop-blur-xs sm:items-center sm:p-4" onClick={onClose}>
+      <div role="dialog" aria-label={title} aria-modal="true" className="max-h-[94dvh] w-full min-w-0 overflow-x-hidden overflow-y-auto rounded-t-2xl bg-card p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl sm:max-h-[92dvh] sm:max-w-3xl sm:rounded-2xl sm:p-6" onClick={(e) => e.stopPropagation()}>
         <div className="mb-4 flex items-center justify-between gap-2">
           <h2 className="m-0 text-lg font-bold text-primary">{title}</h2>
           <button type="button" className="-me-2 p-2" onClick={onClose} aria-label="close">

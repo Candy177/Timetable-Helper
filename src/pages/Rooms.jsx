@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { api } from '../api'
 import { Badge, Button, Card, ConfirmModal, IconButton, Modal, PageHeader, Progress, Stat, inputClass } from '../components/ui'
 import { useApp } from '../context'
 
@@ -30,8 +31,13 @@ const FLOORS = [
   ['4th Floor', 'الرابع'],
 ]
 
-// Rest of the campus (rooms not listed in the app). The listed rooms are counted on top.
-const OTHERS = { total: 52, halls: 33, labs: 19, capacity: 4300, smart: 52 }
+// The timetable board: 6 days x 5 time slots.
+const DAYS = [
+  ['Saturday', 'السبت'], ['Sunday', 'الأحد'], ['Monday', 'الإثنين'],
+  ['Tuesday', 'الثلاثاء'], ['Wednesday', 'الأربعاء'], ['Thursday', 'الخميس'],
+]
+const SLOTS = ['08:30 - 10:00', '10:00 - 11:30', '11:30 - 13:00', '13:00 - 14:30', '14:30 - 16:00']
+const WEEK_SLOTS = DAYS.length * SLOTS.length
 
 const labelClass = 'flex flex-col gap-1 text-xs font-semibold'
 
@@ -43,17 +49,31 @@ export default function Rooms() {
   // form: null (closed) | 'new' | a room being edited
   const [form, setForm] = useState(null)
   const [deleting, setDeleting] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  // How many sessions each room hosts, and how many rooms are busy in each time slot.
+  const sessionsIn = new Map()
+  const busyAt = new Map()
+  for (const p of Object.values(placements)) {
+    sessionsIn.set(p.room, (sessionsIn.get(p.room) ?? 0) + 1)
+    const key = `${p.day}-${p.slot}`
+    busyAt.set(key, (busyAt.get(key) ?? 0) + 1)
+  }
+  const loadOf = (r) => Math.min(100, Math.round(((sessionsIn.get(r.id) ?? 0) / WEEK_SLOTS) * 100))
 
   const list = rooms.filter((r) => (!type || r.type === type) && (!use || r.use === use || r.use === 'both') && `${r.en} ${r.ar} ${r.tags.join(' ')}`.toLowerCase().includes(query.toLowerCase()))
 
-  const labs = rooms.filter((r) => r.type === 'lab').length
-  const totalVenues = OTHERS.total + rooms.length
-  const totalCapacity = OTHERS.capacity + rooms.reduce((sum, r) => sum + r.capacity, 0)
+  const count = (kind) => rooms.filter((r) => r.type === kind).length
+  const totalCapacity = rooms.reduce((sum, r) => sum + r.capacity, 0)
+  const [peakKey, peakBusy] = [...busyAt.entries()].sort((a, b) => b[1] - a[1])[0] ?? [null, 0]
+  const [peakDay, peakSlot] = peakKey ? peakKey.split('-').map(Number) : []
+  const peakPct = rooms.length ? Math.round((peakBusy / rooms.length) * 100) : 0
+  const equipped = rooms.filter((r) => r.tags.length > 0).length
 
   const editing = form && form !== 'new' ? form : null
   const [building = '', floor = 'Ground'] = editing ? editing.where.split(' • ') : []
 
-  const saveRoom = (e) => {
+  const saveRoom = async (e) => {
     e.preventDefault()
     const data = Object.fromEntries(new FormData(e.target))
     const en = data.en.trim()
@@ -64,24 +84,39 @@ export default function Rooms() {
     }
     const tags = data.tags.split(/[,،]/).map((s) => s.trim()).filter(Boolean)
     const fields = { en, ar, type: data.type, use: data.use, where: `${data.building.trim()} • ${data.floor}`, capacity: Number(data.capacity), tags }
-    if (editing) {
-      setRooms(rooms.map((r) => (r.id === editing.id ? { ...r, ...fields } : r)))
-      toast(t('Room updated', 'تم تعديل القاعة'), en)
-    } else {
-      setRooms([...rooms, { ...fields, id: Date.now(), load: 0, now: null }])
-      setType('')
-      setUse('')
-      setQuery('')
-      toast(t('Room added', 'تمت إضافة القاعة'), en)
+    setBusy(true)
+    try {
+      if (editing) {
+        const saved = await api.put(`/rooms/${editing.id}`, fields)
+        setRooms(rooms.map((r) => (r.id === saved.id ? saved : r)))
+        toast(t('Room updated', 'تم تعديل القاعة'), saved.en)
+      } else {
+        const saved = await api.post('/rooms', fields)
+        setRooms([...rooms, saved])
+        setType('')
+        setUse('')
+        setQuery('')
+        toast(t('Room added', 'تمت إضافة القاعة'), saved.en)
+      }
+      setForm(null)
+    } catch (err) {
+      toast(t('Could not save', 'تعذر الحفظ'), err.message)
+    } finally {
+      setBusy(false)
     }
-    setForm(null)
   }
 
-  const deleteRoom = () => {
-    setRooms(rooms.filter((r) => r.id !== deleting.id))
-    // Sessions that were in this room go back to the unassigned list.
-    setPlacements(Object.fromEntries(Object.entries(placements).filter(([, p]) => p.room !== deleting.id)))
-    toast(t('Room deleted', 'تم حذف القاعة'), deleting.en)
+  const deleteRoom = async () => {
+    const room = deleting
+    try {
+      await api.delete(`/rooms/${room.id}`)
+      setRooms(rooms.filter((r) => r.id !== room.id))
+      // The database already removed the sessions of this room. They go back to the unassigned list here too.
+      setPlacements(Object.fromEntries(Object.entries(placements).filter(([, p]) => p.room !== room.id)))
+      toast(t('Room deleted', 'تم حذف القاعة'), room.en)
+    } catch (err) {
+      toast(t('Could not delete', 'تعذر الحذف'), err.message)
+    }
     setDeleting(null)
   }
 
@@ -92,10 +127,14 @@ export default function Rooms() {
       </PageHeader>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label={t('Total Venues', 'إجمالي القاعات')} value={totalVenues} note={t(`${OTHERS.halls + rooms.length - labs} halls • ${OTHERS.labs + labs} labs`, `${OTHERS.halls + rooms.length - labs} قاعة • ${OTHERS.labs + labs} معمل`)} />
+        <Stat label={t('Total Venues', 'إجمالي القاعات')} value={rooms.length} note={t(`${count('hall')} halls • ${count('class')} classrooms • ${count('lab')} labs`, `${count('hall')} مدرج • ${count('class')} قاعة • ${count('lab')} معمل`)} />
         <Stat label={t('Capacity', 'السعة')} value={totalCapacity.toLocaleString('en-US')} note={t('Seats', 'مقعد')} />
-        <Stat label={t('Peak Utilization', 'أقصى إشغال')} value="84.6%" note={t('Tue 10:00 - 13:00', 'الثلاثاء 10:00 - 13:00')} />
-        <Stat label={t('Smart Equipped', 'مجهزة')} value={`${OTHERS.smart}/${totalVenues}`} note={t('6 upgrading', '6 تحت التحديث')} />
+        <Stat
+          label={t('Peak Utilization', 'أقصى إشغال')}
+          value={peakKey ? `${peakPct}%` : '—'}
+          note={peakKey ? `${t(...DAYS[peakDay])} ${SLOTS[peakSlot]}` : t('Nothing scheduled yet', 'لم يتم توزيع جلسات بعد')}
+        />
+        <Stat label={t('Equipped', 'مجهزة')} value={`${equipped}/${rooms.length}`} note={t('Rooms with equipment listed', 'قاعات لها تجهيزات مسجلة')} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -115,33 +154,40 @@ export default function Rooms() {
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
-        {list.map((r) => (
-          <Card key={r.id} className="min-w-0 space-y-3">
-            <div className="flex justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="m-0 font-bold text-primary">{t(r.en, r.ar)}</h3>
-                <div className="text-xs text-muted">{r.where} • {r.capacity} {t('seats', 'مقعد')}</div>
+        {list.map((r) => {
+          const load = loadOf(r)
+          const n = sessionsIn.get(r.id) ?? 0
+          return (
+            <Card key={r.id} className="min-w-0 space-y-3">
+              <div className="flex justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="m-0 font-bold text-primary">{t(r.en, r.ar)}</h3>
+                  <div className="text-xs text-muted">{r.where} • {r.capacity} {t('seats', 'مقعد')}</div>
+                </div>
+                <div className="flex shrink-0 items-start gap-1">
+                  <Badge tone={n ? 'info' : 'success'}>{n ? t(`${n} sessions`, `${n} جلسة`) : t('Free all week', 'فاضية')}</Badge>
+                </div>
               </div>
-              <div className="flex shrink-0 items-start gap-1">
-                <Badge tone={r.now ? 'info' : 'success'}>{r.now ? t('Occupied', 'مشغولة') : t('Available', 'متاحة')}</Badge>
+              <div>
+                <div className="mb-1 flex justify-between text-xs"><span>{t('Weekly load', 'الإشغال الأسبوعي')}</span><b>{load}%</b></div>
+                <Progress value={load} color={load > 90 ? 'bg-danger' : 'bg-secondary'} />
               </div>
-            </div>
-            <div>
-              <div className="mb-1 flex justify-between text-xs"><span>{t('Weekly load', 'الإشغال الأسبوعي')}</span><b>{r.load}%</b></div>
-              <Progress value={r.load} color={r.load > 90 ? 'bg-danger' : 'bg-secondary'} />
-            </div>
-            <div className="text-xs">{r.now ?? t('Free right now', 'متاحة حالياً')}</div>
-            <div className="flex flex-wrap gap-1">
-              <Badge tone={USE_BADGE[r.use][0]}>{t(USE_BADGE[r.use][1], USE_BADGE[r.use][2])}</Badge>
-              {r.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}
-            </div>
-            <div className="-mb-1 flex justify-end gap-1 border-t border-line pt-2">
-              <IconButton icon="edit" label={t('Edit', 'تعديل')} onClick={() => setForm(r)} />
-              <IconButton icon="delete" label={t('Delete', 'حذف')} tone="text-danger" onClick={() => setDeleting(r)} />
-            </div>
-          </Card>
-        ))}
-        {list.length === 0 && <p className="col-span-full py-8 text-center text-muted">{t('No rooms match your search.', 'لا توجد قاعات مطابقة للبحث.')}</p>}
+              <div className="flex flex-wrap gap-1">
+                <Badge tone={USE_BADGE[r.use][0]}>{t(USE_BADGE[r.use][1], USE_BADGE[r.use][2])}</Badge>
+                {r.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}
+              </div>
+              <div className="-mb-1 flex justify-end gap-1 border-t border-line pt-2">
+                <IconButton icon="edit" label={t('Edit', 'تعديل')} onClick={() => setForm(r)} />
+                <IconButton icon="delete" label={t('Delete', 'حذف')} tone="text-danger" onClick={() => setDeleting(r)} />
+              </div>
+            </Card>
+          )
+        })}
+        {list.length === 0 && (
+          <p className="col-span-full py-8 text-center text-muted">
+            {rooms.length === 0 ? t('No rooms in the database yet. Add the first one.', 'لا توجد قاعات في قاعدة البيانات بعد. أضف أول قاعة.') : t('No rooms match your search.', 'لا توجد قاعات مطابقة للبحث.')}
+          </p>
+        )}
       </div>
 
       {form && (
@@ -153,7 +199,7 @@ export default function Rooms() {
             </label>
             <label className={labelClass}>
               {t('Name (Arabic)', 'الاسم (عربي)')}
-              <input name="ar" dir="rtl" defaultValue={editing?.ar} className={inputClass} placeholder="قاعة 305" />
+              <input required name="ar" dir="rtl" defaultValue={editing?.ar} className={inputClass} placeholder="قاعة 305" />
             </label>
             <label className={labelClass}>
               {t('Type', 'النوع')}
@@ -187,7 +233,7 @@ export default function Rooms() {
             </label>
             <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end">
               <Button variant="soft" onClick={() => setForm(null)}>{t('Cancel', 'إلغاء')}</Button>
-              <Button type="submit">{t('Save', 'حفظ')}</Button>
+              <Button type="submit" disabled={busy}>{t('Save', 'حفظ')}</Button>
             </div>
           </form>
         </Modal>
@@ -196,7 +242,7 @@ export default function Rooms() {
       {deleting && (
         <ConfirmModal
           title={t('Delete room?', 'حذف القاعة؟')}
-          message={t(`"${deleting.en}" will be removed from the list.`, `سيتم حذف "${deleting.ar}" من القائمة.`)}
+          message={t(`"${deleting.en}" will be removed. Sessions placed in it go back to unassigned.`, `سيتم حذف "${deleting.ar}". الجلسات الموزعة فيها هترجع لقائمة اللي لم توزع.`)}
           confirmLabel={t('Delete', 'حذف')}
           cancelLabel={t('Cancel', 'إلغاء')}
           onConfirm={deleteRoom}

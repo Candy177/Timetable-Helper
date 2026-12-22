@@ -1,7 +1,9 @@
 import { useState } from 'react'
+import { api } from '../api'
 import { Badge, Button, Card, ConfirmModal, PageHeader, Stat, inputClass } from '../components/ui'
 import { useApp } from '../context'
 import { buildSessions } from '../data'
+import { fits, normName, roomAllowed } from '../solver'
 
 const DAYS = [
   ['Saturday', 'السبت'], ['Sunday', 'الأحد'], ['Monday', 'الإثنين'],
@@ -13,6 +15,7 @@ const REASONS = {
   room: ['Room was deleted', 'القاعة محذوفة'],
   capacity: ['Room is too small', 'القاعة أصغر من العدد'],
   use: ['Room is not meant for this', 'القاعة غير مخصصة لهذا النوع'],
+  restricted: ['Room is not assigned to this session', 'القاعة غير محددة لهذه الجلسة'],
   clash: ['Time clash', 'تعارض في الوقت'],
 }
 
@@ -21,22 +24,22 @@ const REASONS = {
 //  - the same cohort, where a lecture holds everyone. Sections of different groups can run together.
 const clashes = (a, b) => {
   const sameCohort = a.cohortId === b.cohortId && (a.kind === 'lecture' || b.kind === 'lecture' || a.group === b.group)
-  const sameStaff = a.staff !== '—' && a.staff === b.staff
+  const sameStaff = a.staffCode && b.staffCode
+    ? a.staffCode === b.staffCode
+    : a.staff !== '—' && b.staff !== '—' && normName(a.staff) === normName(b.staff)
   return a.id !== b.id && a.day === b.day && a.slot === b.slot && (a.room === b.room || sameStaff || sameCohort)
 }
 
-// A room fits when it holds the students (the whole cohort for a lecture, one group for a section)
-// and is meant for that kind of session.
-const fits = (room, s) => room.capacity >= s.students && (room.use === 'both' || room.use === s.kind)
-
 export default function Timetable() {
-  const { t, toast, cohorts, courses, rooms, placements, setPlacements } = useApp()
+  const { t, toast, cohorts, courses, rooms, placements, setPlacements, scheduleSettings } = useApp()
   const [selectedId, setSelectedId] = useState(null)
-  const [mobileDay, setMobileDay] = useState(0)
+  const [mobileDay, setMobileDay] = useState(scheduleSettings.days[0])
+  const slots = scheduleSettings.periods.map((p) => `${p.start} - ${p.end}`)
   const [level, setLevel] = useState(0) // 0 = all levels
   const [dept, setDept] = useState('')
   const [group, setGroup] = useState(0) // 0 = all groups
   const [clearing, setClearing] = useState(false)
+  const [publishing, setPublishing] = useState(false)
 
   const roomById = new Map(rooms.map((r) => [r.id, r]))
   const cohortById = new Map(cohorts.map((c) => [c.id, c]))
@@ -54,6 +57,7 @@ export default function Timetable() {
     else {
       if (room.capacity < s.students) out.push('capacity')
       if (!(room.use === 'both' || room.use === s.kind)) out.push('use')
+      if (!roomAllowed(room, s)) out.push('restricted')
     }
     if (placed.some((b) => clashes(s, b))) out.push('clash')
     return out
@@ -83,6 +87,8 @@ export default function Timetable() {
   // ---- placing sessions ----
   // Checks the time first (instructor and students), then looks for the smallest free room that fits.
   const tryPlace = (s, day, slot, others) => {
+    const period = scheduleSettings.periods[slot]
+    if (!scheduleSettings.days.includes(day) || !period || (period.kind !== 'both' && period.kind !== s.kind)) return { error: 'period' }
     if (others.some((b) => clashes({ ...s, day, slot, room: null }, b))) return { error: 'clash' }
     const busy = new Set(others.filter((b) => b.day === day && b.slot === slot).map((b) => b.room))
     const free = rooms.filter((r) => fits(r, s) && !busy.has(r.id))
@@ -97,7 +103,9 @@ export default function Timetable() {
       return
     }
     const res = tryPlace(selected, day, slot, placed.filter((b) => b.id !== selected.id))
-    if (res.error === 'clash') {
+    if (res.error === 'period') {
+      toast(t('Period unavailable', 'الفترة غير متاحة'), t('Choose a period for this session type.', 'اختر فترة مناسبة لنوع الجلسة.'))
+    } else if (res.error === 'clash') {
       toast(t('Cannot place here', 'لا يمكن وضعها هنا'), t('The instructor or the students are busy then.', 'الدكتور أو الطلاب مشغولين في الوقت ده.'))
     } else if (res.error === 'room') {
       toast(t('No room available', 'لا توجد قاعة'), t(`No free ${selected.kind} room fits ${selected.students} students then.`, `لا توجد قاعة فاضية تتسع لـ ${selected.students} طالب في الوقت ده.`))
@@ -140,6 +148,18 @@ export default function Timetable() {
     toast(t('Auto-placed', 'توزيع تلقائي'), t(`${done} of ${order.length} sessions placed`, `تم توزيع ${done} من ${order.length} جلسة`))
   }
 
+  const publish = async () => {
+    setPublishing(true)
+    try {
+      const semester = await api.post('/publish', {})
+      toast(t('Timetable published', 'تم نشر الجدول'), `${semester.name}${semester.publishedAt ? ` • ${new Date(semester.publishedAt).toLocaleString()}` : ''}`)
+    } catch (err) {
+      toast(t('Could not publish timetable', 'تعذر نشر الجدول'), err.message)
+    } finally {
+      setPublishing(false)
+    }
+  }
+
   const chip = (s) => {
     const room = roomById.get(s.room)
     const co = cohortById.get(s.cohortId)
@@ -158,7 +178,7 @@ export default function Timetable() {
         </div>
         <div className="text-xs">{t(s.title, s.titleAr)}</div>
         <div className="text-[11px] text-muted">
-          {s.staff} • {s.students} {t('students', 'طالب')}{!single && co ? ` • L${co.level} ${co.dept}` : ''}
+          {t(s.staff, s.staffAr)} • {s.students} {t('students', 'طالب')}{!single && co ? ` • L${co.level} ${co.dept}` : ''}
         </div>
       </button>
     )
@@ -206,7 +226,7 @@ export default function Timetable() {
         <Button variant="ai" icon="auto_fix_high" disabled={pending.length === 0} onClick={autoPlace}>{t('Auto-place all', 'توزيع تلقائي')}</Button>
         <Button variant="soft" icon="delete_sweep" disabled={placed.length === 0} onClick={() => setClearing(true)}>{t('Clear', 'مسح')}</Button>
         <Button variant="soft" icon="print" onClick={() => window.print()}>{t('Print', 'طباعة')}</Button>
-        <Button icon="publish" disabled={issueMap.size > 0 || placed.length === 0} onClick={() => toast(t('Published', 'تم النشر'), t('Demo only: nothing was sent.', 'تجريبي: لم يتم إرسال شيء.'))}>{t('Commit & Publish', 'اعتماد ونشر')}</Button>
+        <Button icon="publish" disabled={publishing || issueMap.size > 0 || placed.length === 0} onClick={publish}>{publishing ? t('Publishing...', 'جاري النشر...') : t('Commit & Publish', 'اعتماد ونشر')}</Button>
       </PageHeader>
 
       <div className="space-y-2 print:hidden">
@@ -258,14 +278,14 @@ export default function Timetable() {
               <thead>
                 <tr>
                   <th className="w-24 bg-low p-2 text-[11px]">{t('Time', 'الوقت')}</th>
-                  {DAYS.map(([en, ar]) => <th key={en} className="bg-low p-2 text-xs">{t(en, ar)}</th>)}
+                  {DAYS.map(([en, ar], day) => scheduleSettings.days.includes(day) && <th key={en} className="bg-low p-2 text-xs">{t(en, ar)}</th>)}
                 </tr>
               </thead>
               <tbody>
-                {SLOTS.map((time, slot) => (
+                {slots.map((time, slot) => (
                   <tr key={time}>
                     <th className="border-t border-line p-2 font-mono text-[11px]" dir="ltr">{time}</th>
-                    {DAYS.map(([en], day) => <td key={en} className="border border-line p-1 align-top">{cell(day, slot)}</td>)}
+                    {DAYS.map(([en], day) => scheduleSettings.days.includes(day) && <td key={en} className="border border-line p-1 align-top">{cell(day, slot)}</td>)}
                   </tr>
                 ))}
               </tbody>
@@ -274,13 +294,13 @@ export default function Timetable() {
 
           <div className="space-y-3 md:hidden">
             <div className="flex gap-2 overflow-x-auto">
-              {DAYS.map(([en, ar], i) => (
+              {DAYS.map(([en, ar], i) => scheduleSettings.days.includes(i) && (
                 <button key={en} type="button" onClick={() => setMobileDay(i)} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${mobileDay === i ? 'bg-navy text-white' : 'bg-mid'}`}>
                   {t(en, ar)}
                 </button>
               ))}
             </div>
-            {SLOTS.map((time, slot) => (
+            {slots.map((time, slot) => (
               <div key={time}>
                 <div className="mb-1 font-mono text-xs text-muted" dir="ltr">{time}</div>
                 {cell(mobileDay, slot)}
@@ -298,13 +318,13 @@ export default function Timetable() {
                 {cohortById.get(selected.cohortId) && <Badge>L{cohortById.get(selected.cohortId).level} {cohortById.get(selected.cohortId).dept}</Badge>}
               </div>
               <h3 className="m-0 font-bold text-primary">{selected.code} • {t(selected.title, selected.titleAr)}</h3>
-              <div>{selected.staff}</div>
+              <div>{t(selected.staff, selected.staffAr)}</div>
               <div className="text-xs text-muted">
                 {selected.kind === 'lecture'
                   ? t(`Whole cohort • ${selected.students} students`, `كل طلاب الفرقة • ${selected.students} طالب`)
                   : t(`Group ${selected.group} only • ${selected.students} students`, `مجموعة ${selected.group} فقط • ${selected.students} طالب`)}
               </div>
-              {selected.day !== null && <div className="text-xs text-muted">{t(...DAYS[selected.day])} • {SLOTS[selected.slot]}</div>}
+              {selected.day !== null && <div className="text-xs text-muted">{t(...DAYS[selected.day])} • {slots[selected.slot]}</div>}
               {issueMap.has(selected.id) && <div className="text-xs text-danger">{issueMap.get(selected.id).map((k) => t(...REASONS[k])).join('، ')}</div>}
               {selected.day !== null && (
                 <>

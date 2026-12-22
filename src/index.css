@@ -48,6 +48,49 @@ button {
   touch-action: manipulation;
 }
 
+*, *::before, *::after { box-sizing: border-box; }
+img, svg { max-width: 100%; }
+input, select, textarea { min-width: 0; max-width: 100%; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--color-secondary);
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .responsive-table { border: 0; background: transparent; }
+  .responsive-table table, .responsive-table tbody, .responsive-table tr, .responsive-table td { display: block; width: 100%; }
+  .responsive-table thead { display: none; }
+  .responsive-table tbody { display: grid; gap: .75rem; }
+  .responsive-table tbody tr {
+    border: 1px solid var(--color-line);
+    border-radius: .85rem;
+    background: var(--color-card);
+    padding: .65rem .85rem;
+    box-shadow: 0 1px 3px #0000000d;
+  }
+  .responsive-table tbody td {
+    padding: .45rem 0 !important;
+    overflow-wrap: anywhere;
+    border: 0;
+  }
+  .responsive-table td[data-label]:not([data-label=""])::before {
+    content: attr(data-label);
+    display: block;
+    font-size: .72rem;
+    color: var(--color-muted);
+    font-weight: 600;
+    margin-bottom: .15rem;
+  }
+  .responsive-table td > .min-w-64 { min-width: 0; }
+  main { overflow-wrap: anywhere; }
+  main .min-w-52, main .min-w-64 { min-width: 0; }
+  main .flex-wrap > input:not([type=checkbox]):not([type=radio]) { flex-basis: 100%; width: 100%; }
+  .responsive-table td .truncate { white-space: normal; overflow: visible; }
+  .responsive-table td .justify-end { justify-content: flex-start; }
+  .responsive-table td button { min-height: 44px; }
+  main select, main input:not([type=checkbox]):not([type=radio]):not([type=range]), main textarea { font-size: 16px; }
+}
+
 .material-symbols-outlined {
   line-height: 1;
   user-select: none;
