@@ -1,7 +1,8 @@
 import { useState } from 'react'
+import { api } from '../api'
 import { Badge, Button, Card, ConfirmModal, IconButton, Modal, PageHeader, Stat, inputClass } from '../components/ui'
 import { useApp } from '../context'
-import { DEPTS, groupSizes } from '../data'
+import { groupSizes } from '../data'
 
 const labelClass = 'flex flex-col gap-1 text-xs font-semibold'
 
@@ -16,7 +17,7 @@ function sizeHint(students, groups, t) {
   return t(`${groups} groups of ${range} students each`, `${groups} مجموعات، في كل مجموعة ${range} طالب`)
 }
 
-function CohortForm({ editing, onSubmit, onCancel, t }) {
+function CohortForm({ editing, departments, busy, onSubmit, onCancel, t }) {
   const [students, setStudents] = useState(editing?.students ?? '')
   const [groups, setGroups] = useState(editing?.groups ?? 1)
 
@@ -28,8 +29,10 @@ function CohortForm({ editing, onSubmit, onCancel, t }) {
       </label>
       <label className={labelClass}>
         {t('Department', 'القسم')}
-        <input required name="dept" list="dept-options" defaultValue={editing?.dept} className={inputClass} placeholder="CS" />
-        <datalist id="dept-options">{DEPTS.map((d) => <option key={d} value={d} />)}</datalist>
+        <select required name="dept" defaultValue={editing?.dept ?? ''} className={inputClass}>
+          <option value="">{t('Choose department', 'اختر القسم')}</option>
+          {departments.map((d) => <option key={d.code} value={d.code}>{t(d.en, d.ar)} · {d.code}</option>)}
+        </select>
       </label>
       <label className={labelClass}>
         {t('Students in this department', 'عدد طلاب القسم في الفرقة')}
@@ -45,25 +48,27 @@ function CohortForm({ editing, onSubmit, onCancel, t }) {
       </p>
       <div className="flex flex-col-reverse gap-2 sm:col-span-2 sm:flex-row sm:justify-end">
         <Button variant="soft" onClick={onCancel}>{t('Cancel', 'إلغاء')}</Button>
-        <Button type="submit">{t('Save', 'حفظ')}</Button>
+        <Button type="submit" disabled={busy}>{t('Save', 'حفظ')}</Button>
       </div>
     </form>
   )
 }
 
 export default function Cohorts() {
-  const { t, toast, cohorts, setCohorts, courses } = useApp()
+  const { t, toast, cohorts, setCohorts, courses, departments } = useApp()
   // form: null (closed) | 'new' | a cohort being edited
   const [form, setForm] = useState(null)
   const [deleting, setDeleting] = useState(null)
+  const [busy, setBusy] = useState(false)
 
   const editing = form && form !== 'new' ? form : null
   const levels = [...new Set(cohorts.map((c) => c.level))].sort((a, b) => a - b)
   const totalStudents = cohorts.reduce((sum, c) => sum + c.students, 0)
   const totalGroups = cohorts.reduce((sum, c) => sum + c.groups, 0)
   const coursesOf = (c) => courses.filter((x) => x.cohortId === c.id).length
+  const label = (c) => `${t('Level', 'الفرقة')} ${c.level} • ${c.dept}`
 
-  const saveCohort = (e) => {
+  const saveCohort = async (e) => {
     e.preventDefault()
     const data = Object.fromEntries(new FormData(e.target))
     const fields = { level: Number(data.level), dept: data.dept.trim(), students: Number(data.students), groups: Number(data.groups) }
@@ -72,17 +77,26 @@ export default function Cohorts() {
       return
     }
     if (cohorts.some((c) => c.id !== editing?.id && c.level === fields.level && c.dept.toLowerCase() === fields.dept.toLowerCase())) {
-      toast(t('Already exists', 'موجودة بالفعل'), `${t('Level', 'الفرقة')} ${fields.level} • ${fields.dept}`)
+      toast(t('Already exists', 'موجودة بالفعل'), label(fields))
       return
     }
-    if (editing) {
-      setCohorts(cohorts.map((c) => (c.id === editing.id ? { ...c, ...fields } : c)))
-      toast(t('Cohort updated', 'تم التعديل'), `${t('Level', 'الفرقة')} ${fields.level} • ${fields.dept}`)
-    } else {
-      setCohorts([...cohorts, { ...fields, id: `c-${Date.now()}` }])
-      toast(t('Cohort added', 'تمت الإضافة'), `${t('Level', 'الفرقة')} ${fields.level} • ${fields.dept}`)
+    setBusy(true)
+    try {
+      if (editing) {
+        const saved = await api.put(`/cohorts/${editing.id}`, fields)
+        setCohorts(cohorts.map((c) => (c.id === saved.id ? saved : c)))
+        toast(t('Cohort updated', 'تم التعديل'), label(saved))
+      } else {
+        const saved = await api.post('/cohorts', fields)
+        setCohorts([...cohorts, saved])
+        toast(t('Cohort added', 'تمت الإضافة'), label(saved))
+      }
+      setForm(null)
+    } catch (err) {
+      toast(t('Could not save', 'تعذر الحفظ'), err.message)
+    } finally {
+      setBusy(false)
     }
-    setForm(null)
   }
 
   const askDelete = (c) => {
@@ -94,10 +108,22 @@ export default function Cohorts() {
     setDeleting(c)
   }
 
+  const deleteCohort = async () => {
+    const cohort = deleting
+    try {
+      await api.delete(`/cohorts/${cohort.id}`)
+      setCohorts(cohorts.filter((c) => c.id !== cohort.id))
+      toast(t('Cohort deleted', 'تم الحذف'), label(cohort))
+    } catch (err) {
+      toast(t('Could not delete', 'تعذر الحذف'), err.message)
+    }
+    setDeleting(null)
+  }
+
   return (
     <>
       <PageHeader
-        title={t('Cohorts, Departments & Sections', 'الفرق والأقسام والسكاشن')}
+        title={t('Cohorts & Sections', 'الفرق والسكاشن')}
         subtitle={t('A lecture gathers the whole department cohort. A section splits it into groups.', 'المحاضرة بتجمع كل طلاب القسم في الفرقة، والسيكشن بيقسمهم مجموعات.')}
       >
         <Button icon="add" onClick={() => setForm('new')}>{t('Add Cohort / Department', 'إضافة فرقة / قسم')}</Button>
@@ -105,8 +131,8 @@ export default function Cohorts() {
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label={t('Levels', 'الفرق')} value={levels.length} note={t('Active levels', 'فرق مفعلة')} />
-        <Stat label={t('Departments', 'الأقسام')} value={cohorts.length} note={t('Department cohorts', 'قسم داخل فرقة')} />
-        <Stat label={t('Students', 'الطلاب')} value={totalStudents.toLocaleString('en-US')} note={t('Across listed cohorts', 'في الفرق المعروضة')} />
+        <Stat label={t('Department cohorts', 'الفرق حسب القسم')} value={cohorts.length} note={t('Department and level pairs', 'كل قسم داخل فرقة')} />
+        <Stat label={t('Students', 'الطلاب')} value={totalStudents.toLocaleString('en-US')} note={t('Across all cohorts', 'في كل الفرق')} />
         <Stat label={t('Section groups', 'مجموعات السيكشن')} value={totalGroups} note={t('Total groups', 'إجمالي المجموعات')} />
       </div>
 
@@ -151,7 +177,7 @@ export default function Cohorts() {
 
       {form && (
         <Modal title={editing ? t('Edit Cohort', 'تعديل الفرقة / القسم') : t('Add Cohort / Department', 'إضافة فرقة / قسم')} onClose={() => setForm(null)}>
-          <CohortForm editing={editing} onSubmit={saveCohort} onCancel={() => setForm(null)} t={t} />
+          <CohortForm editing={editing} departments={departments} busy={busy} onSubmit={saveCohort} onCancel={() => setForm(null)} t={t} />
         </Modal>
       )}
 
@@ -161,11 +187,7 @@ export default function Cohorts() {
           message={t(`Level ${deleting.level} • ${deleting.dept} (${deleting.students} students) will be removed.`, `سيتم حذف الفرقة ${deleting.level} • ${deleting.dept} (${deleting.students} طالب).`)}
           confirmLabel={t('Delete', 'حذف')}
           cancelLabel={t('Cancel', 'إلغاء')}
-          onConfirm={() => {
-            setCohorts(cohorts.filter((c) => c.id !== deleting.id))
-            toast(t('Cohort deleted', 'تم الحذف'), `${deleting.level} • ${deleting.dept}`)
-            setDeleting(null)
-          }}
+          onConfirm={deleteCohort}
           onClose={() => setDeleting(null)}
         />
       )}
