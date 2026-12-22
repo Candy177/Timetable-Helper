@@ -57,7 +57,14 @@ function CohortForm({ editing, departments, busy, onSubmit, onCancel, t }) {
 export default function Cohorts() {
   const { t, toast, cohorts, setCohorts, courses, departments } = useApp()
   // form: null (closed) | 'new' | a cohort being edited
-  const [form, setForm] = useState(null)
+  const [form, setForm] = useState(() => {
+    const id = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('edit')
+    return cohorts.find((cohort) => String(cohort.id) === id) ?? null
+  })
+  const closeForm = () => {
+    setForm(null)
+    if (window.location.hash.includes('?')) window.history.replaceState(null, '', '#/cohorts')
+  }
   const [deleting, setDeleting] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -91,7 +98,7 @@ export default function Cohorts() {
         setCohorts([...cohorts, saved])
         toast(t('Cohort added', 'تمت الإضافة'), label(saved))
       }
-      setForm(null)
+      closeForm()
     } catch (err) {
       toast(t('Could not save', 'تعذر الحفظ'), err.message)
     } finally {
@@ -176,8 +183,8 @@ export default function Cohorts() {
       ))}
 
       {form && (
-        <Modal title={editing ? t('Edit Cohort', 'تعديل الفرقة / القسم') : t('Add Cohort / Department', 'إضافة فرقة / قسم')} onClose={() => setForm(null)}>
-          <CohortForm editing={editing} departments={departments} busy={busy} onSubmit={saveCohort} onCancel={() => setForm(null)} t={t} />
+        <Modal title={editing ? t('Edit Cohort', 'تعديل الفرقة / القسم') : t('Add Cohort / Department', 'إضافة فرقة / قسم')} onClose={closeForm}>
+          <CohortForm editing={editing} departments={departments} busy={busy} onSubmit={saveCohort} onCancel={closeForm} t={t} />
         </Modal>
       )}
 

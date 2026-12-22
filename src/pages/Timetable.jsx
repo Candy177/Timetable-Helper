@@ -1,22 +1,36 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { Badge, Button, Card, ConfirmModal, PageHeader, Stat, inputClass } from '../components/ui'
 import { useApp } from '../context'
 import { buildSessions } from '../data'
-import { fits, normName, roomAllowed } from '../solver'
+import { fits, normName, roomAllowed, solve } from '../solver'
 
 const DAYS = [
   ['Saturday', 'السبت'], ['Sunday', 'الأحد'], ['Monday', 'الإثنين'],
   ['Tuesday', 'الثلاثاء'], ['Wednesday', 'الأربعاء'], ['Thursday', 'الخميس'],
 ]
-const SLOTS = ['08:30 - 10:00', '10:00 - 11:30', '11:30 - 13:00', '13:00 - 14:30', '14:30 - 16:00']
-
 const REASONS = {
+  period: ['Invalid study period', 'فترة دراسية غير صالحة'],
+  availability: ['Instructor unavailable', 'المحاضر غير متاح'],
   room: ['Room was deleted', 'القاعة محذوفة'],
   capacity: ['Room is too small', 'القاعة أصغر من العدد'],
   use: ['Room is not meant for this', 'القاعة غير مخصصة لهذا النوع'],
   restricted: ['Room is not assigned to this session', 'القاعة غير محددة لهذه الجلسة'],
   clash: ['Time clash', 'تعارض في الوقت'],
+}
+const UNPLACED_REASONS = {
+  capacity: ['No suitable room for size, type or restrictions', 'لا توجد قاعة مناسبة للعدد أو النوع أو التخصيص'],
+  availability: ['Instructor unavailable', 'إتاحة المحاضر لا تسمح'],
+  clash: ['Students or instructor have a clash', 'تعارض مع الطلاب أو المحاضر'],
+  room: ['No free suitable room', 'لا توجد قاعة مناسبة فاضية'],
+  hours: ['Instructor weekly hours exceeded', 'الحد الأسبوعي لساعات المحاضر ممتلئ'],
+}
+// The source timetable lists two names for these lectures. The course editor
+// currently assigns one instructor per session, so a choice needs confirmation.
+const PDF_TEAM_NOTES = {
+  'PDF-B745D4D6175D': 'د. شيماء يونس / أ.د. عمرو أبو هاني',
+  'PDF-52EB9870FFE9': 'أ.د. عمرو أبو هاني / د. سعيد عشيبة',
+  'PDF-586B74CAD4E3': 'أ.د. عماد فوزي / د. آلاء سميح',
 }
 
 // Two placed sessions collide when they share a day and a slot, and:
@@ -40,6 +54,22 @@ export default function Timetable() {
   const [group, setGroup] = useState(0) // 0 = all groups
   const [clearing, setClearing] = useState(false)
   const [publishing, setPublishing] = useState(false)
+  const [autoRunning, setAutoRunning] = useState(false)
+  const [unplacedReasons, setUnplacedReasons] = useState({})
+  const [availability, setAvailability] = useState(null)
+  const { doctors, semester } = useApp()
+  const instructorOf = (s) => s.staffCode
+    ? doctors.find((d) => d.id === s.staffCode)
+    : doctors.find((d) => s.staff && s.staff !== '—' && [d.en, d.ar].some((name) => normName(name) === normName(s.staff)))
+
+  useEffect(() => {
+    if (!semester) return
+    let active = true
+    api.get(`/availability?semesterId=${semester.id}`).then((data) => {
+      if (active) setAvailability(data)
+    }).catch(() => { if (active) setAvailability(null) })
+    return () => { active = false }
+  }, [semester])
 
   const roomById = new Map(rooms.map((r) => [r.id, r]))
   const cohortById = new Map(cohorts.map((c) => [c.id, c]))
@@ -52,6 +82,10 @@ export default function Timetable() {
 
   const problems = (s) => {
     const out = []
+    const period = scheduleSettings.periods[s.slot]
+    if (!scheduleSettings.days.includes(s.day) || !period || (period.kind !== 'both' && period.kind !== s.kind)) out.push('period')
+    const doc = instructorOf(s)
+    if (doc && (doc.off === DAYS[s.day]?.[0] || availability?.[doc.id]?.[s.day]?.[s.slot] === 'U')) out.push('availability')
     const room = roomById.get(s.room)
     if (!room) out.push('room')
     else {
@@ -64,6 +98,11 @@ export default function Timetable() {
   }
   const issueMap = new Map(placed.map((s) => [s.id, problems(s)]).filter(([, list]) => list.length))
   const issueSessions = placed.filter((s) => issueMap.has(s.id))
+  const missingCourses = courses.filter((c) => !cohortById.has(c.cohortId))
+  const missingStaff = sessions.filter((s) => !s.staffCode && (!s.staff || s.staff === '—'))
+  const missingStaffCourses = [...new Set(missingStaff.map((s) => s.code))]
+  const smallCohorts = cohorts.filter((c) => c.students <= c.groups)
+  const smallRooms = rooms.filter((r) => r.capacity <= 1)
 
   // ---- which cohort's timetable is on screen ----
   const levels = [...new Set(cohorts.map((c) => c.level))].sort((a, b) => a - b)
@@ -89,6 +128,9 @@ export default function Timetable() {
   const tryPlace = (s, day, slot, others) => {
     const period = scheduleSettings.periods[slot]
     if (!scheduleSettings.days.includes(day) || !period || (period.kind !== 'both' && period.kind !== s.kind)) return { error: 'period' }
+    const doc = instructorOf(s)
+    if (!doc || availability === null) return { error: 'availability' }
+    if (doc && (doc.off === DAYS[day]?.[0] || availability?.[doc.id]?.[day]?.[slot] === 'U')) return { error: 'availability' }
     if (others.some((b) => clashes({ ...s, day, slot, room: null }, b))) return { error: 'clash' }
     const busy = new Set(others.filter((b) => b.day === day && b.slot === slot).map((b) => b.room))
     const free = rooms.filter((r) => fits(r, s) && !busy.has(r.id))
@@ -103,7 +145,9 @@ export default function Timetable() {
       return
     }
     const res = tryPlace(selected, day, slot, placed.filter((b) => b.id !== selected.id))
-    if (res.error === 'period') {
+    if (res.error === 'availability') {
+      toast(t('Instructor unavailable', 'المحاضر غير متاح'), t('Choose another time.', 'اختر وقتاً آخر.'))
+    } else if (res.error === 'period') {
       toast(t('Period unavailable', 'الفترة غير متاحة'), t('Choose a period for this session type.', 'اختر فترة مناسبة لنوع الجلسة.'))
     } else if (res.error === 'clash') {
       toast(t('Cannot place here', 'لا يمكن وضعها هنا'), t('The instructor or the students are busy then.', 'الدكتور أو الطلاب مشغولين في الوقت ده.'))
@@ -124,28 +168,24 @@ export default function Timetable() {
 
   const unassign = () => setPlacements(Object.fromEntries(Object.entries(placements).filter(([id]) => id !== selected.id)))
 
-  // Greedy: lectures first (they need the big halls), largest first, earliest slot that works.
-  const autoPlace = () => {
-    const next = { ...placements }
-    const others = [...placed]
-    const order = [...pending].sort((a, b) => (a.kind === 'lecture' ? 0 : 1) - (b.kind === 'lecture' ? 0 : 1) || b.students - a.students)
-    let done = 0
-    for (const s of order) {
-      let ok = false
-      for (let slot = 0; slot < SLOTS.length && !ok; slot++) {
-        for (let day = 0; day < DAYS.length && !ok; day++) {
-          const res = tryPlace(s, day, slot, others)
-          if (res.room) {
-            others.push({ ...s, day, slot, room: res.room })
-            next[s.id] = { day, slot, room: res.room }
-            done++
-            ok = true
-          }
-        }
-      }
+  const autoPlace = async () => {
+    if (!semester) return
+    setAutoRunning(true)
+    try {
+      const [available, weights] = await Promise.all([
+        api.get(`/availability?semesterId=${semester.id}`),
+        api.get(`/constraints?semesterId=${semester.id}`),
+      ])
+      const result = solve({ sessions, placements, rooms, doctors, availability: available, weights, schedule: scheduleSettings })
+      setAvailability(available)
+      setUnplacedReasons(Object.fromEntries(result.unplaced.map(({ session, reason }) => [session.id, reason])))
+      setPlacements(result.placements)
+      toast(t('Auto-placed', 'توزيع تلقائي'), t(`${result.placedNow} placed, ${result.unplaced.length} need review.`, `تم توزيع ${result.placedNow}، وتحتاج ${result.unplaced.length} للمراجعة.`))
+    } catch (err) {
+      toast(t('Scheduling failed', 'تعذرت الجدولة'), err.message)
+    } finally {
+      setAutoRunning(false)
     }
-    setPlacements(next)
-    toast(t('Auto-placed', 'توزيع تلقائي'), t(`${done} of ${order.length} sessions placed`, `تم توزيع ${done} من ${order.length} جلسة`))
   }
 
   const publish = async () => {
@@ -168,18 +208,18 @@ export default function Timetable() {
         key={s.id}
         type="button"
         onClick={() => setSelectedId(s.id)}
-        className={`w-full rounded-lg border border-s-4 p-2 text-start ${
+        className={`min-w-0 w-full overflow-hidden rounded-lg border border-s-4 p-2 text-start break-words ${
           issueMap.has(s.id) ? 'border-danger bg-danger-soft' : s.kind === 'section' ? 'border-line border-s-ai bg-ai-soft' : 'border-line border-s-secondary bg-card'
         } ${selectedId === s.id ? 'ring-2 ring-primary' : ''}`}
       >
-        <div className="flex justify-between gap-1 text-[13px] font-semibold">
-          <span>{s.code} • {kindLabel(s)}</span>
-          <span className="shrink-0 text-[11px] text-muted">{room ? t(room.en, room.ar) : ''}</span>
-        </div>
-        <div className="text-xs">{t(s.title, s.titleAr)}</div>
+        <div className="text-[11px] font-semibold text-muted">{co ? `${t('Level', 'الفرقة')} ${co.level} • ${co.dept}` : '—'} • {kindLabel(s)}</div>
+        <div className="text-sm font-bold">{t(s.title, s.titleAr)}</div>
+        <div className="text-[11px] text-muted">{t('Room', 'القاعة')}: {room ? t(room.en, room.ar) : '—'}</div>
+        <div className="text-xs">{t('Instructor', 'المحاضر')}: {t(s.staff, s.staffAr)}</div>
         <div className="text-[11px] text-muted">
-          {t(s.staff, s.staffAr)} • {s.students} {t('students', 'طالب')}{!single && co ? ` • L${co.level} ${co.dept}` : ''}
+          {s.students} {t('students', 'طالب')}
         </div>
+        {s.day === null && UNPLACED_REASONS[unplacedReasons[s.id]] && <div className="mt-1 text-xs text-danger">{t(...UNPLACED_REASONS[unplacedReasons[s.id]])}</div>}
       </button>
     )
   }
@@ -223,10 +263,10 @@ export default function Timetable() {
   return (
     <>
       <PageHeader title={title} subtitle={t('Select a session, then tap a slot. The room is picked for you.', 'اختار جلسة ثم اضغط على خانة. القاعة بتتختار تلقائياً.')}>
-        <Button variant="ai" icon="auto_fix_high" disabled={pending.length === 0} onClick={autoPlace}>{t('Auto-place all', 'توزيع تلقائي')}</Button>
+        <Button variant="ai" icon="auto_fix_high" disabled={pending.length === 0 || autoRunning || !semester} onClick={autoPlace}>{autoRunning ? t('Scheduling...', 'جاري الجدولة...') : t('Auto-place all', 'توزيع تلقائي')}</Button>
         <Button variant="soft" icon="delete_sweep" disabled={placed.length === 0} onClick={() => setClearing(true)}>{t('Clear', 'مسح')}</Button>
         <Button variant="soft" icon="print" onClick={() => window.print()}>{t('Print', 'طباعة')}</Button>
-        <Button icon="publish" disabled={publishing || issueMap.size > 0 || placed.length === 0} onClick={publish}>{publishing ? t('Publishing...', 'جاري النشر...') : t('Commit & Publish', 'اعتماد ونشر')}</Button>
+        <Button icon="publish" disabled={publishing || availability === null || issueMap.size > 0 || pending.length > 0 || missingCourses.length > 0 || missingStaff.length > 0 || placed.length === 0} onClick={publish}>{publishing ? t('Publishing...', 'جاري النشر...') : t('Commit & Publish', 'اعتماد ونشر')}</Button>
       </PageHeader>
 
       <div className="space-y-2 print:hidden">
@@ -259,6 +299,26 @@ export default function Timetable() {
         </div>
       </div>
 
+      {(missingCourses.length > 0 || missingStaff.length > 0 || smallCohorts.length > 0 || smallRooms.length > 0 || pending.length > 0 || availability === null) && (
+        <div role="status" className="space-y-2 rounded-xl border border-warning/30 bg-warning-soft p-4 text-sm">
+          <div className="font-bold">{t('Before publishing, review', 'راجع قبل النشر')}</div>
+          {missingCourses.length > 0 && <div>{t(`${missingCourses.length} courses have no cohort.`, `${missingCourses.length} مقرر بدون فرقة.`)} <a className="underline" href="#/courses">{t('Courses', 'المقررات')}</a></div>}
+          {missingStaff.length > 0 && <details>
+            <summary className="cursor-pointer">{t(`${missingStaff.length} sessions have no instructor. Review courses`, `${missingStaff.length} جلسة بدون محاضر أو معيد. راجع المقررات`)}</summary>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">{missingStaffCourses.map((code) => <div key={code} className="rounded-lg bg-card p-2">
+              <a className="font-semibold underline" href={`#/courses?edit=${encodeURIComponent(code)}`}>{t(courses.find((c) => c.code === code)?.en ?? code, courses.find((c) => c.code === code)?.ar ?? code)}</a>
+              {PDF_TEAM_NOTES[code] && <div className="mt-1 text-xs text-muted">{t('Two names in the source. Confirm the instructor', 'الجدول الأصلي فيه اسمين. أكد المحاضر')}: <span dir="rtl">{PDF_TEAM_NOTES[code]}</span></div>}
+            </div>)}</div>
+          </details>}
+          {smallCohorts.length > 0 && <details>
+            <summary className="cursor-pointer">{t('Verify potentially temporary student counts', 'راجع أعداد الطلاب التي قد تكون مؤقتة')}</summary>
+            <div className="mt-2 flex flex-wrap gap-2">{smallCohorts.map((c) => <a key={c.id} className="rounded-lg bg-card p-2 underline" href={`#/cohorts?edit=${c.id}`}>{t('Level', 'الفرقة')} {c.level} • {c.dept} ({c.students})</a>)}</div>
+          </details>}
+          {smallRooms.length > 0 && <div>{t(`${smallRooms.length} rooms have a capacity of one seat or less. Verify their capacities.`, `عدد القاعات بسعة مقعد واحد أو أقل هو ${smallRooms.length}. راجع السعات الفعلية.`)} <a className="underline" href="#/rooms">{t('Rooms', 'القاعات')}</a></div>}
+          {pending.length > 0 && <div className="flex flex-wrap items-center gap-2">{t(`${pending.length} sessions remain unassigned.`, `باقي ${pending.length} جلسة لم توزع.`)} <Button variant="soft" disabled={autoRunning || !semester} onClick={autoPlace}>{t('Auto-place remaining', 'وزّع الجلسات المتبقية')}</Button></div>}
+          {availability === null && <div>{t('Instructor availability has not been loaded.', 'لم يتم تحميل إتاحة المحاضرين.')}</div>}
+        </div>
+      )}
       {issueMap.size > 0 && (
         <div className="space-y-1 rounded-xl border border-danger/30 bg-danger-soft p-4">
           <div className="font-bold text-danger">{t(`${issueMap.size} placed session(s) need attention`, `${issueMap.size} جلسة موزعة تحتاج مراجعة`)}</div>
@@ -271,10 +331,10 @@ export default function Timetable() {
         </div>
       )}
 
-      <div className="grid gap-5 xl:grid-cols-4">
-        <div className="min-w-0 xl:col-span-3">
+      <div className="grid min-w-0 gap-5 2xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <div className="min-w-0">
           <div className="hidden overflow-x-auto rounded-xl border border-line bg-card md:block">
-            <table className="w-full min-w-[860px] table-fixed border-collapse">
+            <table className="w-full min-w-[920px] table-fixed border-collapse">
               <thead>
                 <tr>
                   <th className="w-24 bg-low p-2 text-[11px]">{t('Time', 'الوقت')}</th>
