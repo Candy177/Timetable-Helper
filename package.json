@@ -9,6 +9,7 @@
     "server": "node server/index.js",
     "create:admin": "node server/create-admin.js",
     "build": "vite build",
+    "test": "node --test tests/*.test.js",
     "lint": "eslint .",
     "preview": "vite preview"
   },
